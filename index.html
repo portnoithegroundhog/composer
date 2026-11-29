@@ -1,0 +1,1141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Composer — Record, Harmonize, Export</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:980px;margin:0 auto;padding:16px;color:#111;background:#fff}
+h1{font-size:26px;margin:0 0 4px} h2{font-size:20px;margin:24px 0 8px;border-top:1px solid #ddd;padding-top:12px}
+p.note{color:#444;font-size:14px;line-height:1.5}
+button{border:1px solid #333;border-radius:999px;padding:6px 14px;background:#fff;cursor:pointer;font-size:14px}
+button:hover{background:#111;color:#fff} button:disabled{opacity:.4;cursor:default}
+button.primary{background:#111;color:#fff}
+select,input[type="number"],input[type="text"]{padding:5px 8px;border:1px solid #999;border-radius:6px;font-size:14px}
+label{font-size:13px;margin-right:10px}
+.keyboard{margin:12px 0}
+.krow{display:flex;gap:6px;margin:4px 0}
+.kkey{flex:1;min-width:0;border:1px solid #333;border-radius:8px;padding:8px 2px;text-align:center;cursor:pointer;background:#f7f7f7;user-select:none}
+.kkey.active{background:#111;color:#fff}
+.kkey .ch{font-weight:700} .kkey .nm{font-size:12px;color:#555} .kkey.active .nm{color:#ddd}
+table{border-collapse:collapse;width:100%;font-size:13px} th,td{border-bottom:1px solid #ddd;padding:4px 6px;text-align:left}
+canvas{border:1px solid #333;width:100%;height:220px;background:#fff}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:8px 0}
+.voicebox{border:1px solid #ddd;border-radius:8px;padding:8px 12px;margin:8px 0}
+</style>
+</head>
+<body>
+<h1>Composer — Record, Harmonize, Export</h1>
+<p class="note">One plain HTML file, no React, no external dependencies, works offline under <code>file://</code>. It merges two earlier tools: Virtual Composer v8, the single-voice recorder, and Phrase Composer v10, the push-button harmonizer. Stage 1 records a single voice. Stage 2 harmonizes it in place, no file handoff, with chord shapes, diatonic modes, and common strategies, for up to 8 voices. Stage 3 exports it with one track and one part per voice, as in the Music Theory Explorer. Scales are entered as step patterns in the step patterns box, not as a preset calculator. JSON is the exact ground truth; MIDI and MusicXML are 12-note interpretations for Rosegarden and other programs.</p>
+
+<h2>1. Scale and keyboard</h2>
+<p class="note">Keys repeat scale degrees across each row, like the Explorer. Row <b>z</b> is the lowest octave, <b>1</b> the highest. Play with mouse, touch, or QWERTY. Recording is in Stage 2.</p>
+<div class="row">
+<label>Bell note <select id="bellNote"></select></label>
+<label>Bell octave <select id="bellOctave"><option>2</option><option selected>3</option><option>4</option><option>5</option></select></label>
+<label>Scale <select id="scalePreset"></select></label>
+<label>Step pattern <input type="text" id="stepPattern" value="2-2-1-2-2-2-1" size="24"></label>
+<label>Voicing <select id="waveform"><option value="sine">Sine Pure</option><option value="triangle">Triangle Warm</option><option value="square">Square Hollow</option><option value="sawtooth" selected>Saw Pad</option><option value="supersaw">Super Saw</option><option value="harp-bell">Harp Bell</option><option value="sine-triangle">Sine + Triangle</option><option value="sine-square">Sine + Square</option><option value="triangle-saw">Triangle + Saw</option><option value="detuned-saw">Detuned Saws</option><option value="bell">Bell</option><option value="pluck">Pluck</option><option value="organ">Organ</option></select></label>
+<label>Volume <input type="range" id="volume" min="0" max="100" value="50"></label>
+</div>
+<p id="scaleStatus" class="note"></p>
+<p class="note">Step patterns box: keep your own patterns here, one per line, pattern first, then an optional name. Put your cursor in a line and click Load pattern from box to use that line. Save current pattern to box adds the pattern in the box above to the list.</p>
+<textarea id="patternBox" rows="7" cols="60">2-2-1-2-2-2-1 Major
+2-1-2-2-1-2-2 Natural Minor
+2-1-2-2-1-3-1 Harmonic Minor
+2-1-2-2-2-1-2 Dorian
+2-2-1-2-2-1-2 Mixolydian
+2-2-3-2-3 Pentatonic Major
+3-2-2-3-2 Pentatonic Minor
+3-2-1-1-3-2 Blues
+1-1-1-1-1-1-1-1-1-1-1-1 Chromatic
+2-2-2-2-2-2 Whole Tone</textarea>
+<div class="row"><button id="patternLoad">Load pattern from box</button><button id="patternSave">Save current pattern to box</button></div>
+<div class="keyboard" id="keyboard"></div>
+<p class="note">Tip: hold a key to hold a note. Release to end it. If you press a new chord or note while an old one is still sounding, the old one keeps its own end time in the JSON record.</p>
+
+<h2>2. Record a single voice</h2>
+<div class="row">
+<label>Tempo <input type="number" id="tempo" min="40" max="200" value="120"></label>
+<label><input type="checkbox" id="clickOn"> Click</label>
+<label>Click volume <input type="range" id="clickVol" min="0" max="100" value="35"></label>
+<button id="recRecord" class="primary">Record</button>
+<button id="recStop" disabled>Stop recording</button>
+<button id="recPlay" >Play whole</button>
+<button id="recPlaySel" >Play selected</button>
+<button id="recStopPlay">Stop playback</button>
+<button id="recClear">Clear</button>
+</div>
+<p id="recStatus" class="note">No recording yet.</p>
+<canvas id="pianoRoll" width="940" height="220"></canvas>
+<p class="note">Click a note in the piano roll, or tick its box below, to select it. Selected notes are used by Play selected and by Harmonize selected only.</p>
+<table><thead><tr><th></th><th>Start (s)</th><th>Note</th><th>MIDI</th><th>Duration (s)</th><th>Voice</th><th></th></tr></thead><tbody id="recBody"></tbody></table>
+
+<h2>3. Harmonize</h2>
+<p class="note">Harmony is added as separate voices on the same event list, so you can hear it, mute a voice, undo it, and export it, without leaving this page. The melody stays Voice 1.</p>
+<div class="row">
+<label>Mode <select id="harmMode"><option value="triad">Diatonic triad</option><option value="seventh">Diatonic 7th</option><option value="chord">Chord shape</option><option value="stack">Interval stack</option><option value="third">Simple third</option><option value="parallel-third">Parallel thirds</option><option value="parallel-sixth">Parallel sixths</option><option value="parallel-tenth">Parallel tenths</option><option value="octave">Octave doubling</option><option value="fifth">Fifth</option><option value="pedal">Pedal tonic</option><option value="bass">Bass root (2 octaves down)</option></select></label>
+<label id="chordShapeLabel">Chord shape <select id="chordShape"><option value="triad">Triad</option><option value="7th">7th</option><option value="sus4">sus4</option><option value="sus2">sus2</option><option value="add9">add9</option><option value="add11">add11</option><option value="add13">add13</option><option value="6">6</option><option value="6/9">6/9</option><option value="9th">9th</option><option value="11th">11th</option><option value="13th">13th</option><option value="inv1">First inversion</option><option value="inv2">Second inversion</option><option value="power">Power (root + fifth)</option><option value="addb9">add b9</option><option value="add#11">add #11</option><option value="borrowed">Borrowed (flip third)</option></select></label>
+<label id="v7Label"><input type="checkbox" id="v7Minor" checked> V as dominant 7th in minor modes</label>
+<label><input type="checkbox" id="fillVoices" checked> Fill to total voices</label>
+<label>Total voices <select id="harmVoices"><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></label>
+<label>Direction <select id="harmDir"><option value="above">Above</option><option value="below">Below</option></select></label>
+<label>Only notes at least <input type="number" id="harmMinDur" min="0" step="0.1" value="0"> s long</label>
+<button id="harmWhole" class="primary">Harmonize whole phrase</button>
+<button id="harmSel">Harmonize selected only</button>
+<button id="harmUndo">Undo harmonize</button>
+<button id="harmOriginal">Original only</button>
+<button id="harmAll">All voices</button>
+</div>
+<div class="voicebox" id="voiceMutes"></div>
+<p id="harmStatus" class="note">No harmony yet. Harmonize whole phrase to hear all voices, or select notes above and use Harmonize selected only.</p>
+<p class="note"><b>Diatonic triad:</b> for each melody degree, add the scale notes a third and a fifth above (or below) it. <b>Diatonic 7th:</b> add third, fifth, and seventh. <b>Chord shape:</b> treat each melody note as the chord root, and add the other notes of the chosen shape, in the Explorer's definitions (add11 is triad plus the 11th scale note, 6/9 is triad plus sixth and ninth, 9th/11th/13th are a 7th chord plus ninth/eleventh/thirteenth, inversions move the bass, power is root plus fifth, borrowed flips the third). Duplicate pitches are dropped. <b>Interval stack:</b> add notes 3, 6, and 9 semitones away, regardless of scale. <b>Simple third:</b> add one scale step, the third, only. <b>Strategies:</b> parallel thirds, sixths, and tenths move with the melody at a fixed scale interval; octave doubling and fifth add one voice at that interval; pedal tonic holds the bell note under every melody note; bass root puts the melody pitch class two octaves down under every note. Strategy modes (parallel thirds/sixths/tenths, octave, fifth, pedal, bass, simple third) still add one harmony voice each, by definition, regardless of the total voices setting. Fill to total voices, when ticked, fills chord shape, diatonic, and stack modes to the total voices setting: chord notes first, then octave doublings of those notes, then diatonic extensions, so a triad with 6 voices gives third, fifth, root an octave up, third an octave up, and fifth an octave up, instead of stopping at third and fifth. With fill off, a chord gives only its own notes, so a power chord at any voice count stays root plus fifth, which is the guitar power-chord sound, and a triad stays third and fifth only. Only-notes-at-least filters out short passing notes before harmonizing, in any mode. Harmony notes copy the melody note's start and duration exactly.</p>
+
+<h2>4. Export and load</h2>
+<p class="note">Exports are all rendered from the same event list, the same way the Music Theory Explorer does it. MIDI is format 1: a conductor track plus one monophonic track per voice, highest voice first (notes starting within 50 ms are one chord, highest pitch first). MusicXML is one part per voice, 100/4, divisions 24, fixed at 48 divisions per second (120 BPM container, no tempo scaling), so a whole take fits in one or two very long measures. WAV is a mixed render with the voicing and volume above, and is refused over 600 seconds.</p>
+<div class="row">
+<button id="expJson">Download JSON</button>
+<button id="expMidi">Download MIDI (voice tracks)</button>
+<button id="expXml">Download MusicXML (voice parts)</button>
+<button id="expWav">Download WAV (mixed)</button>
+<button id="expSepMidi">Download separate MIDI per voice</button>
+</div>
+<div class="row">
+<label>Load JSON <input type="file" id="loadJson" accept=".json,application/json"></label>
+<label>Load MusicXML <input type="file" id="loadXml" accept=".xml,.musicxml"></label>
+</div>
+<p id="expStatus" class="note"></p>
+<p class="note">Load JSON accepts the Explorer format (an <code>events</code> list with midi, start, and duration) and the Virtual Composer format (a timeline list with startMs, endMs, and midi). Load MusicXML accepts a partwise file: each part becomes a voice, in part order. After loading, you can harmonize, play, and re-export without re-recording.</p>
+
+<script>
+"use strict";
+// ---------- Pure functions (no DOM): scale, harmonize, exports ----------
+// These are kept separate so they can be tested without a browser.
+var NOTE_NAMES = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+var SCALE_PRESETS = [
+  {name:"Major (2-2-1-2-2-2-1)", steps:[2,2,1,2,2,2,1]},
+  {name:"Natural Minor (2-1-2-2-1-2-2)", steps:[2,1,2,2,1,2,2]},
+  {name:"Harmonic Minor (2-1-2-2-1-3-1)", steps:[2,1,2,2,1,3,1]},
+  {name:"Dorian (2-1-2-2-2-1-2)", steps:[2,1,2,2,2,1,2]},
+  {name:"Mixolydian (2-2-1-2-2-1-2)", steps:[2,2,1,2,2,1,2]},
+  {name:"Pentatonic Major (2-2-3-2-3)", steps:[2,2,3,2,3]},
+  {name:"Pentatonic Minor (3-2-2-3-2)", steps:[3,2,2,3,2]},
+  {name:"Blues (3-2-1-1-3-2)", steps:[3,2,1,1,3,2]},
+  {name:"Chromatic (1-1-1-1-1-1-1-1-1-1-1-1)", steps:[1,1,1,1,1,1,1,1,1,1,1,1]},
+  {name:"Whole Tone (2-2-2-2-2-2)", steps:[2,2,2,2,2,2]},
+  {name:"47-EDO 5-note (9-7-11-10-10)", steps:[9,7,11,10,10]}
+];
+// Step pattern, in EDO steps, not semitones. The EDO is the sum of
+// the steps: 2-2-1-2-2-2-1 sums to 12 (12-EDO), 9-7-11-10-10 sums
+// to 47 (47-EDO). Any sum from 2 to 1200 is allowed, as in the
+// Explorer — the old check that the pattern "must add to 12" was
+// the bug that blocked every non-12-EDO scale.
+function parseStepPattern(text) {
+  var parts = String(text).split(/[^0-9]+/).filter(function (s) { return s !== ""; });
+  var steps = parts.map(function (s) { return parseInt(s, 10); }).filter(function (n) { return n > 0 && n <= 1200; });
+  if (steps.length < 2) return null;
+  var total = steps.reduce(function (a, b) { return a + b; }, 0);
+  if (total < 2 || total > 1200) return null;
+  return steps;
+}
+function edoOfSteps(steps) { return steps.reduce(function (a, b) { return a + b; }, 0); }
+// Nearest MIDI note + bend in cents for an exact frequency, as in
+// the Explorer (freqToMidiBend). Events keep freq as ground truth;
+// midi is only the nearest 12-TET note, for MIDI / MusicXML export.
+function freqToMidiBend(freq) {
+  var fracMidi = 69 + 12 * (Math.log(freq / 440) / Math.log(2));
+  var nearest = Math.round(fracMidi);
+  var midiFreq = 440 * Math.pow(2, (nearest - 69) / 12);
+  var bendCents = 1200 * (Math.log(freq / midiFreq) / Math.log(2));
+  return { midi: nearest, bendCents: Math.round(bendCents * 10) / 10, fracMidi: fracMidi };
+}
+function midiForNoteName(name, octave) {
+  var pc = NOTE_NAMES.indexOf(name);
+  if (pc < 0) return null;
+  return (octave + 1) * 12 + pc;
+}
+function noteNameForMidi(midi) {
+  var m = Math.round(midi);
+  return NOTE_NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
+}
+function freqForMidi(midi) { return 440 * Math.pow(2, (midi - 69) / 12); }
+// Degree of a note in a scale whose bell is bellMidi. Works in cents
+// from the exact frequency, so it is right for microtonal scales too:
+// a 47-EDO degree is not a whole number of semitones from the bell.
+// midi is the nearest 12-TET note here (callers that have an exact
+// freq should use degreeOfFreq instead). Returns null if the note
+// is not in the scale.
+function degreeOfFreq(freq, bellMidi, steps) {
+  var edo = edoOfSteps(steps), stepCents = 1200 / edo;
+  var bellFreq = freqForMidi(bellMidi);
+  var cents = 1200 * (Math.log(freq / bellFreq) / Math.log(2));
+  var rel = ((cents % 1200) + 1200) % 1200;
+  var cum = 0;
+  for (var d = 0; d < steps.length; d++) {
+    if (Math.abs(rel - cum) < stepCents / 2) return {degree: d, octave: Math.floor(cents / 1200)};
+    cum += steps[d] * stepCents;
+  }
+  return null;
+}
+function degreeOfMidi(midi, bellMidi, steps) {
+  return degreeOfFreq(freqForMidi(midi), bellMidi, steps);
+}
+// Fractional MIDI note for a scale degree, with octave offset in
+// scale cycles. One scale cycle is one octave (1200 cents), however
+// many EDO steps that is: in 12-EDO this returns exactly the old
+// integer MIDI note; in 47-EDO it returns the exact fractional note
+// (e.g. bell + 9 steps = bell + 9*1200/47 cents). Callers that need
+// an integer MIDI note should round it via freqToMidiBend(freq).
+function midiForDegree(degree, octaveCycle, bellMidi, steps) {
+  var n = steps.length, edo = edoOfSteps(steps), stepCents = 1200 / edo;
+  var d = ((degree % n) + n) % n;
+  var extra = Math.floor(degree / n);
+  var cumSteps = 0;
+  for (var i = 0; i < d; i++) cumSteps += steps[i];
+  return bellMidi + (cumSteps * stepCents) / 100 + 12 * (octaveCycle + extra);
+}
+// Keyboard: row 0 is z (lowest), row 3 is 1 (highest). Key k in a row
+// cycles scale degrees, so a 7-note scale gives degrees 0..6,0,1,2.
+function midiForKey(row, keyIndex, bellMidi, steps) {
+  var n = steps.length, edo = edoOfSteps(steps), stepCents = 1200 / edo;
+  var degree = keyIndex % n;
+  var cycle = Math.floor(keyIndex / n);
+  var cumSteps = 0;
+  for (var i = 0; i < degree; i++) cumSteps += steps[i];
+  return bellMidi + 12 * row + (cumSteps * stepCents) / 100 + 12 * cycle;
+}
+// Chord shapes, in the Explorer's definitions. Melody note is the
+// chord root. Returns chord notes including the root, in order.
+// Degree offsets are in scale steps; semitone shapes use the melody
+// note itself. Duplicate pitches are dropped by the caller.
+function chordShapeMidis(melodyMidi, shape, steps, bellMidi, degInfo, v7Minor) {
+  var n = steps.length;
+  function deg(off) { return degInfo ? midiForDegree(degInfo.degree + off, degInfo.octave, bellMidi, steps) : melodyMidi + off * 2; }
+  var notes = [];
+  if (shape === "triad") notes = [melodyMidi, deg(2), deg(4)];
+  else if (shape === "7th") notes = [melodyMidi, deg(2), deg(4), deg(6)];
+  else if (shape === "sus4") notes = [melodyMidi, deg(3), deg(4)];
+  else if (shape === "sus2") notes = [melodyMidi, deg(1), deg(4)];
+  else if (shape === "add9") notes = [melodyMidi, deg(2), deg(4), deg(1 + n)];
+  else if (shape === "add11") notes = [melodyMidi, deg(2), deg(4), deg(3 + n)];
+  else if (shape === "add13") notes = [melodyMidi, deg(2), deg(4), deg(5 + n)];
+  else if (shape === "6") notes = [melodyMidi, deg(2), deg(4), deg(5)];
+  else if (shape === "6/9") notes = [melodyMidi, deg(2), deg(4), deg(5), deg(1 + n)];
+  else if (shape === "9th") notes = [melodyMidi, deg(2), deg(4), deg(6), deg(1 + n)];
+  else if (shape === "11th") notes = [melodyMidi, deg(2), deg(4), deg(6), deg(3 + n)];
+  else if (shape === "13th") notes = [melodyMidi, deg(2), deg(4), deg(6), deg(5 + n)];
+  else if (shape === "inv1") notes = [deg(2), deg(4), deg(0) + 12];
+  else if (shape === "inv2") notes = [deg(4), deg(0) + 12, deg(2) + 12];
+  else if (shape === "power") notes = [melodyMidi, melodyMidi + 7];
+  else if (shape === "addb9") notes = [melodyMidi, deg(2), deg(4), melodyMidi + 13];
+  else if (shape === "add#11") notes = [melodyMidi, deg(2), deg(4), melodyMidi + 18];
+  else if (shape === "borrowed") {
+    var third = deg(2), interval = third - melodyMidi;
+    var flipped = melodyMidi + (interval === 4 ? 3 : interval === 3 ? 4 : interval);
+    notes = [melodyMidi, flipped, deg(4)];
+  } else notes = [melodyMidi, deg(2), deg(4)];
+  // V as dominant 7th in minor modes (Explorer rule): for 7th-family
+  // shapes, if the tonic third is minor and the melody degree is the
+  // dominant (degree 5, index 4, in a 7-note scale), raise the chord
+  // third by one semitone, so V becomes dominant, not minor 7th.
+  if (v7Minor && degInfo && n === 7 && degInfo.degree === 4) {
+    // Tonic third, in cents: ~300 cents means a minor mode, ~400
+    // means major. (In 12-EDO that is 3 vs 4 semitones; in 47-EDO
+    // the same cents test works, steps do not.)
+    var tonicThirdCents = (steps[0] + steps[1]) * 1200 / edoOfSteps(steps);
+    if (Math.abs(tonicThirdCents - 300) < 50 && ["7th", "9th", "11th", "13th"].indexOf(shape) >= 0 && notes.length > 1) notes[1] = notes[1] + 1;
+  }
+  // Drop exact duplicate pitches, first occurrence kept.
+  var seen = {}, deduped = [];
+  notes.forEach(function (m) { if (!seen[m]) { seen[m] = true; deduped.push(m); } });
+  return deduped;
+}
+// Harmonize: input events are melody events. Returns harmony events.
+// Modes: triad, seventh, chord (shape in opts.shape), stack, third,
+// parallel-third, parallel-sixth, parallel-tenth, octave, fifth,
+// pedal, bass. Strategy modes add one harmony voice. Diatonic,
+// chord, and stack modes fill to opts.totalVoices (chord notes,
+// then octave doublings, then extensions). opts.minDuration, if
+// greater than 0, skips melody notes shorter than that.
+// Fill to total voices: a chord with fewer notes than requested
+// used to stop at the chord notes, so "6 voices" with a triad gave
+// only 2 harmony voices. Now chord notes come first, then octave
+// doublings of those notes, then diatonic extensions, so the
+// requested total is actually reached (unless a scale collapses
+// notes to duplicates). Strategy modes still add one voice, by
+// definition, and the status line now reports the actual total.
+function dedupMidis(list) {
+  var seen = {}, out = [];
+  list.forEach(function (m) {
+    if (typeof m !== "number" || !isFinite(m)) return;
+    if (!seen[m]) { seen[m] = true; out.push(m); }
+  });
+  return out;
+}
+function diatonicHarmonyMidis(degInfo, mode, totalVoices, steps, bellMidi, dir, fill) {
+  var n = steps.length;
+  var base = mode === "seventh" ? [2, 4, 6] : [2, 4];
+  if (fill === false) { var offsets = base; }
+  else {
+  var doublings = mode === "seventh" ? [0 + n, 2 + n, 4 + n, 6 + n] : [0 + n, 2 + n, 4 + n];
+  var extensions = [6, 1 + n, 3 + n, 5 + n];
+  var secondDoublings = mode === "seventh" ? [0 + 2 * n, 2 + 2 * n, 4 + 2 * n, 6 + 2 * n] : [0 + 2 * n, 2 + 2 * n, 4 + 2 * n];
+  var offsets = base.concat(doublings, extensions, secondDoublings); }
+  var midis = offsets.map(function (off) {
+    var signed = dir === "above" ? off : -off;
+    return midiForDegree(degInfo.degree + signed, degInfo.octave, bellMidi, steps);
+  });
+  return dedupMidis(midis).slice(0, totalVoices - 1);
+}
+function semitoneHarmonyMidis(rootMidi, mode, totalVoices, dir, fill) {
+  var base = mode === "seventh" ? [4, 7, 10] : [4, 7];
+  if (fill === false) { var offsets = base; }
+  else {
+  var doublings = mode === "seventh" ? [12, 16, 19, 22] : [12, 16, 19];
+  var extensions = [10, 14, 17, 21];
+  var secondDoublings = [24, 28, 31];
+  var offsets = base.concat(doublings, extensions, secondDoublings); }
+  var sign = dir === "above" ? 1 : -1;
+  var midis = offsets.map(function (off) { return rootMidi + sign * off; });
+  return dedupMidis(midis).slice(0, totalVoices - 1);
+}
+function harmonizeEvents(melodyEvents, opts) {
+  var steps = opts.steps, bellMidi = opts.bellMidi;
+  var totalVoices = opts.totalVoices || 3, dir = opts.direction || "above", mode = opts.mode || "triad";
+  var fillVoices = opts.fillVoices !== false;
+  var minDur = opts.minDuration || 0;
+  var out = [];
+  melodyEvents.forEach(function (e) {
+    if (minDur > 0 && (e.duration === null || e.duration === undefined || e.duration < minDur)) return;
+    var degInfo = degreeOfFreq(e.freq || freqForMidi(e.midi), bellMidi, steps);
+    var harmMidis = [];
+    if (mode === "chord") {
+      var chord = chordShapeMidis(e.midi, opts.shape || "triad", steps, bellMidi, degInfo, opts.v7Minor !== false);
+      var n = steps.length;
+      var baseHarm;
+      if (opts.shape === "inv1" || opts.shape === "inv2") baseHarm = chord.slice();
+      else baseHarm = chord.filter(function (m) { return m !== e.midi; });
+      if (dir === "below") baseHarm = baseHarm.map(function (m) { return m - 12; });
+      // Fill, when on: octave doublings, then diatonic extensions, then further doublings.
+      var fill = [];
+      if (!fillVoices) { harmMidis = dedupMidis(baseHarm).slice(0, totalVoices - 1); }
+      else {
+      if (dir === "above") {
+        chord.forEach(function (m) { fill.push(m + 12); });
+      } else {
+        fill.push(e.midi - 12);
+        chord.forEach(function (m) { if (m !== e.midi) fill.push(m - 24); });
+      }
+      if (degInfo) {
+        [6, 1 + n, 3 + n, 5 + n].forEach(function (off) {
+          var signed = dir === "above" ? off : -off;
+          fill.push(midiForDegree(degInfo.degree + signed, degInfo.octave, bellMidi, steps));
+        });
+      }
+      if (dir === "above") chord.forEach(function (m) { fill.push(m + 24); });
+      else { fill.push(e.midi - 24); chord.forEach(function (m) { if (m !== e.midi) fill.push(m - 36); }); }
+      harmMidis = dedupMidis(baseHarm.concat(fill)).slice(0, totalVoices - 1); }
+    } else if (mode === "stack") {
+      var semis = fillVoices ? [3, 6, 9, 12, 15, 18, 21] : [3, 6, 9];
+      var sign = dir === "above" ? 1 : -1;
+      for (var vi = 0; vi < totalVoices - 1 && vi < semis.length; vi++) harmMidis.push(e.midi + sign * semis[vi]);
+    } else if (mode === "third") {
+      if (degInfo) harmMidis.push(midiForDegree(degInfo.degree + (dir === "above" ? 1 : -1), degInfo.octave, bellMidi, steps));
+      else harmMidis.push(e.midi + (dir === "above" ? 4 : -4));
+    } else if (mode === "parallel-third") {
+      harmMidis.push(degInfo ? midiForDegree(degInfo.degree + (dir === "above" ? 1 : -1), degInfo.octave, bellMidi, steps) : e.midi + (dir === "above" ? 4 : -4));
+    } else if (mode === "parallel-sixth") {
+      harmMidis.push(degInfo ? midiForDegree(degInfo.degree + (dir === "above" ? 4 : -4), degInfo.octave, bellMidi, steps) : e.midi + (dir === "above" ? 9 : -9));
+    } else if (mode === "parallel-tenth") {
+      harmMidis.push(degInfo ? midiForDegree(degInfo.degree + (dir === "above" ? 1 : -1), degInfo.octave, bellMidi, steps) + (dir === "above" ? 12 : -12) : e.midi + (dir === "above" ? 16 : -16));
+    } else if (mode === "octave") {
+      harmMidis.push(e.midi + (dir === "above" ? 12 : -12));
+    } else if (mode === "fifth") {
+      harmMidis.push(degInfo ? midiForDegree(degInfo.degree + (dir === "above" ? 4 : -4), degInfo.octave, bellMidi, steps) : e.midi + (dir === "above" ? 7 : -7));
+    } else if (mode === "pedal") {
+      var pedal = bellMidi;
+      while (pedal < e.midi - 12) pedal += 12;
+      while (pedal > e.midi) pedal -= 12;
+      if (dir === "above" && pedal <= e.midi) pedal += 12;
+      harmMidis.push(pedal);
+    } else if (mode === "bass") {
+      harmMidis.push(e.midi - 24);
+    } else {
+      // Diatonic triad / seventh, filled to total voices when fill is on.
+      if (degInfo) harmMidis = diatonicHarmonyMidis(degInfo, mode, totalVoices, steps, bellMidi, dir, fillVoices);
+      else harmMidis = semitoneHarmonyMidis(e.midi, mode, totalVoices, dir, fillVoices);
+    }
+    harmMidis.forEach(function (hm, hi) {
+      // hm is a fractional MIDI note (exact in any EDO). The event
+      // keeps the exact freq as ground truth, as in the Explorer;
+      // midi is only the nearest 12-TET note, for MIDI / MusicXML.
+      var hfreq = freqForMidi(hm), hmb = freqToMidiBend(hfreq);
+      out.push({id: e.id + "-h" + (hi + 1), sourceId: e.id, label: noteNameForMidi(hmb.midi),
+        freq: hfreq, midi: hmb.midi, bendCents: hmb.bendCents, velocity: e.velocity || 100,
+        start: e.start, duration: e.duration, voice: hi + 1});
+    });
+  });
+  return out;
+}
+// Voice allocation for exports, exactly as in the Music Theory
+// Explorer (2026-11-03). This replaces the old voicesFromEvents,
+// which grouped by the stored voice index — and that was the bug
+// that broke loaded Explorer files: Explorer events carry no voice
+// index, so they all landed in voice 0, and notes starting together
+// were truncated to zero length and dropped from the export.
+// allocateVoices ignores the stored voice and re-derives it from
+// timing and pitch: notes starting within CHORD_WINDOW seconds of
+// the first note of a group are one chord, even if their recorded
+// starts differ by a millisecond. Within a group, the highest pitch
+// is voice 0, the next voice 1, and so on, so voice 0 is the top
+// line and the number of voices is the largest chord in the
+// recording. A voice is monophonic: if a note in a voice would
+// still be sounding when the next note in that voice starts, the
+// earlier note is truncated to that start, and a note truncated
+// to zero length is dropped.
+var CHORD_WINDOW = 0.05;
+function allocateVoices(events) {
+  var evs = events.map(function (e, i) {
+    return { start: e.start, end: e.start + (e.duration === null || e.duration === undefined ? 0.25 : e.duration),
+             midi: e.midi, bendCents: e.bendCents || 0, velocity: e.velocity || 100, index: i };
+  }).sort(function (a, b) { return (a.start - b.start) || (b.midi - a.midi) || (a.index - b.index); });
+  var groups = [];
+  evs.forEach(function (e) {
+    if (groups.length && e.start - groups[groups.length - 1][0].start <= CHORD_WINDOW) groups[groups.length - 1].push(e);
+    else groups.push([e]);
+  });
+  var voices = [];
+  groups.forEach(function (g) {
+    var sorted = g.slice().sort(function (a, b) { return (b.midi - a.midi) || (a.index - b.index); });
+    sorted.forEach(function (e, vi) {
+      if (!voices[vi]) voices[vi] = [];
+      voices[vi].push(e);
+    });
+  });
+  voices.forEach(function (list) {
+    list.sort(function (a, b) { return (a.start - b.start) || (a.index - b.index); });
+    for (var i = 0; i + 1 < list.length; i++) {
+      if (list[i].end > list[i + 1].start) list[i].end = list[i + 1].start;
+    }
+  });
+  voices.forEach(function (list, vi) {
+    voices[vi] = list.filter(function (e) { return e.end > e.start; });
+  });
+  return voices;
+}
+function midiTicksFor(seconds, tempo) { return Math.round(seconds * 480 * tempo / 60); }
+function vlqEncode(n) {
+  var bytes = [n & 127]; n = Math.floor(n / 128);
+  while (n > 0) { bytes.unshift((n & 127) | 128); n = Math.floor(n / 128); }
+  return bytes;
+}
+function midiFileBytes(events, tempo) {
+  var voices = allocateVoices(events);
+  function trackBytes(raw) {
+    raw.sort(function (a, b) { return (a.tick - b.tick) || (a.priority - b.priority); });
+    var track = [], lastTick = 0;
+    raw.forEach(function (r) {
+      vlqEncode(r.tick - lastTick).forEach(function (b) { track.push(b); });
+      r.bytes.forEach(function (b) { track.push(b); });
+      lastTick = r.tick;
+    });
+    vlqEncode(0).forEach(function (b) { track.push(b); });
+    track.push(0xFF, 0x2F, 0x00); return track;
+  }
+  function trackChunk(track) {
+    return [0x4D, 0x54, 0x72, 0x6B, (track.length >> 24) & 255, (track.length >> 16) & 255, (track.length >> 8) & 255, track.length & 255].concat(track);
+  }
+  function textMeta(type, text) {
+    var bytes = [0xFF, type, text.length];
+    for (var i = 0; i < text.length; i++) bytes.push(text.charCodeAt(i) & 255);
+    return bytes;
+  }
+  var tempoUs = Math.round(60000000 / tempo);
+  var conductor = [
+    {tick: 0, priority: -2, bytes: [0xFF, 0x51, 0x03, (tempoUs >> 16) & 255, (tempoUs >> 8) & 255, tempoUs & 255]},
+    {tick: 0, priority: -1, bytes: [0xFF, 0x58, 0x04, 0x04, 0x02, 0x24, 0x08]}
+  ];
+  var out = [0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 1, 0, 1 + voices.length, 0x01, 0xE0];
+  out = out.concat(trackChunk(trackBytes(conductor)));
+  voices.forEach(function (list, vi) {
+    var channel = vi % 16;
+    var raw = [{tick: 0, priority: -2, bytes: textMeta(0x03, "Voice " + (vi + 1))},
+               {tick: 0, priority: -1, bytes: [0xC0 | channel, 0]}];
+    list.forEach(function (e) {
+      var onTick = midiTicksFor(e.start, tempo), offTick = Math.max(midiTicksFor(e.end, tempo), onTick + 1);
+      raw.push({tick: onTick, priority: 2, bytes: [0x90 | channel, e.midi, e.velocity]});
+      raw.push({tick: offTick, priority: 0, bytes: [0x80 | channel, e.midi, 0]});
+    });
+    out = out.concat(trackChunk(trackBytes(raw)));
+  });
+  return new Uint8Array(out);
+}
+function musicXmlPitch(midi) {
+  var names = [["C", 0], ["C", 1], ["D", 0], ["D", 1], ["E", 0], ["F", 0], ["F", 1], ["G", 0], ["G", 1], ["A", 0], ["A", 1], ["B", 0]];
+  var pc = ((midi % 12) + 12) % 12, octave = Math.floor(midi / 12) - 1;
+  return {step: names[pc][0], alter: names[pc][1], octave: octave};
+}
+function musicXmlType(durDiv) {
+  if (durDiv >= 96) return "whole";
+  if (durDiv >= 48) return "half";
+  if (durDiv >= 24) return "quarter";
+  if (durDiv >= 12) return "eighth";
+  if (durDiv >= 6) return "16th";
+  if (durDiv >= 3) return "32nd";
+  return "quarter";
+}
+// Rosegarden-safe MusicXML, exactly as in the Music Theory Explorer:
+// partwise, divisions 24, integer alter, no layout. Notes are
+// ordered by start; a note starting before the current position is
+// placed at the current position. A note longer than a 100/4 measure
+// (2400 divisions, 50 s at 120 BPM) is split into tied segments.
+// 100/4 is used deliberately: a whole take fits in one or two
+// measures, so no barline phrasing is forced every four beats —
+// the file is a container for Rosegarden instrument assignment,
+// not readable sheet music. Durations: 1 second = 48 divisions,
+// fixed, at every tempo. The old merged-composer version scaled
+// divisions by the tempo box (24 * tempo / 60), so at any tempo
+// other than 120 the file's durations were wrong in Rosegarden,
+// which reads no tempo from the file and assumes 120 BPM.
+function musicXmlString(events) {
+  var divPerSec = 48, measureDiv = 2400;
+  var voices = allocateVoices(events);
+  function noteXml(ev, durDiv, tieStart, tieStop) {
+    var p = musicXmlPitch(ev.midi);
+    var s = "<note><pitch><step>" + p.step + "</step><alter>" + p.alter + "</alter><octave>" + p.octave + "</octave></pitch>" +
+      "<duration>" + durDiv + "</duration><voice>1</voice><type>" + musicXmlType(durDiv) + "</type>";
+    if (tieStart || tieStop) {
+      s += "<notations>";
+      if (tieStop) s += '<tied type="stop"/>';
+      if (tieStart) s += '<tied type="start"/>';
+      s += "</notations>";
+    }
+    return s + "</note>";
+  }
+  function restXml(durDiv) {
+    return "<note><rest/><duration>" + durDiv + "</duration><voice>1</voice><type>" + musicXmlType(durDiv) + "</type></note>";
+  }
+  if (!voices.length) {
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="3.1"><part-list><score-part id="P1"><part-name>Voice 1</part-name></score-part></part-list>' +
+      '<part id="P1"><measure number="1"><attributes><divisions>24</divisions><key><fifths>0</fifths></key><time><beats>100</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>' +
+      '<note><rest/><duration>2400</duration><voice>1</voice><type>whole</type></note></measure></part></score-partwise>';
+  }
+  var maxEndDiv = 0;
+  var voiceDivs = voices.map(function (list) {
+    return list.map(function (e) {
+      var startDiv = Math.round(e.start * divPerSec);
+      var endDiv = Math.max(startDiv + 1, Math.round(e.end * divPerSec));
+      if (endDiv > maxEndDiv) maxEndDiv = endDiv;
+      return {startDiv: startDiv, durDiv: endDiv - startDiv, midi: e.midi};
+    }).sort(function (a, b) { return a.startDiv - b.startDiv; });
+  });
+  var totalMeasures = Math.max(1, Math.ceil(maxEndDiv / measureDiv)), totalDiv = totalMeasures * measureDiv;
+  var partList = voices.map(function (l, vi) { return '<score-part id="P' + (vi + 1) + '"><part-name>Voice ' + (vi + 1) + '</part-name></score-part>'; }).join("");
+  var parts = voiceDivs.map(function (evs, vi) {
+    var measures = []; for (var mi = 0; mi < totalMeasures; mi++) measures.push("");
+    var measurePos = 0, globalPos = 0, measureIdx = 0;
+    function advanceWithRests(target) {
+      while (globalPos < target) {
+        var room = measureDiv - measurePos;
+        if (room === 0) { measureIdx++; measurePos = 0; room = measureDiv; }
+        var take = Math.min(target - globalPos, room);
+        measures[measureIdx] += restXml(take);
+        measurePos += take; globalPos += take;
+        if (measurePos === measureDiv && globalPos < totalDiv) { measureIdx++; measurePos = 0; }
+      }
+    }
+    evs.forEach(function (ev) {
+      if (ev.startDiv > globalPos) advanceWithRests(ev.startDiv);
+      else if (ev.startDiv < globalPos) ev.startDiv = globalPos;
+      var remaining = ev.durDiv, firstSeg = true;
+      while (remaining > 0) {
+        var room2 = measureDiv - measurePos;
+        if (room2 === 0) { measureIdx++; measurePos = 0; room2 = measureDiv; }
+        var seg = Math.min(remaining, room2);
+        measures[measureIdx] += noteXml(ev, seg, remaining > seg, !firstSeg);
+        measurePos += seg; globalPos += seg; remaining -= seg; firstSeg = false;
+        if (measurePos === measureDiv && remaining > 0) { measureIdx++; measurePos = 0; }
+      }
+    });
+    if (globalPos < totalDiv) advanceWithRests(totalDiv);
+    var body = measures.map(function (m, i) {
+      var attrs = i === 0 ? "<attributes><divisions>24</divisions><key><fifths>0</fifths></key><time><beats>100</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>" : "";
+      return "<measure number=\"" + (i + 1) + "\">" + attrs + m + "</measure>";
+    }).join("");
+    return '<part id="P' + (vi + 1) + '">' + body + '</part>';
+  }).join("");
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="3.1"><part-list>' + partList + '</part-list>' + parts + '</score-partwise>';
+}
+
+// ---------- UI state and audio ----------
+var state = {events: [], selected: {}, muted: {}, recording: false, recStart: 0, open: {}, undoSnapshot: null, playingTimers: [], clickTimer: null};
+var audioCtx = null, masterGain = null;
+function $(id) { return document.getElementById(id); }
+function nowSeconds() { return performance.now() / 1000; }
+function getAudio() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = $("volume").value / 100;
+    masterGain.connect(audioCtx.destination);
+  }
+  if (audioCtx.state === "suspended") audioCtx.resume();
+  return audioCtx;
+}
+function currentScale() {
+  var steps = parseStepPattern($("stepPattern").value);
+  var bell = $("bellNote").value, oct = parseInt($("bellOctave").value, 10);
+  var bellMidi = midiForNoteName(bell, oct);
+  return {steps: steps, edo: steps ? edoOfSteps(steps) : null, bellMidi: bellMidi, bell: bell,
+    bellPc: NOTE_NAMES.indexOf(bell), octave: oct, bellFreq: freqForMidi(bellMidi)};
+}
+// Simple voicings: each is a list of oscillators (type, frequency
+// multiplier, detune in cents, relative gain) plus an envelope.
+// "sustain" holds until release, like the Explorer's sustained
+// voices. "bell" and "pluck" decay on their own, ignore sustain,
+// and are damped by early release live, ringing out in WAV.
+var VOICINGS = {
+  "sine": {label: "Sine Pure", envelope: "sustain", oscs: [{type: "sine", mult: 1, detune: 0, gain: 1}]},
+  "triangle": {label: "Triangle Warm", envelope: "sustain", oscs: [{type: "triangle", mult: 1, detune: 0, gain: 1}]},
+  "square": {label: "Square Hollow", envelope: "sustain", oscs: [{type: "square", mult: 1, detune: 0, gain: 1}]},
+  "sawtooth": {label: "Saw Pad", envelope: "sustain", oscs: [{type: "sawtooth", mult: 1, detune: 0, gain: 1}]},
+  "supersaw": {label: "Super Saw", envelope: "sustain", oscs: [{type: "sawtooth", mult: 1, detune: -7, gain: 1}, {type: "sawtooth", mult: 1, detune: 0, gain: 1}, {type: "sawtooth", mult: 1, detune: 7, gain: 1}]},
+  "harp-bell": {label: "Harp Bell", envelope: "bell", decay: 2.5, oscs: [{type: "sine", mult: 1, detune: 0, gain: 0.5}, {type: "sine", mult: 1, detune: -7, gain: 0.25}, {type: "sine", mult: 1, detune: 7, gain: 0.25}, {type: "sine", mult: 2, detune: 0, gain: 0.15}]},
+  "sine-triangle": {label: "Sine + Triangle", envelope: "sustain", oscs: [{type: "sine", mult: 1, detune: 0, gain: 0.6}, {type: "triangle", mult: 1, detune: 0, gain: 0.4}]},
+  "sine-square": {label: "Sine + Square", envelope: "sustain", oscs: [{type: "sine", mult: 1, detune: 0, gain: 0.7}, {type: "square", mult: 1, detune: 0, gain: 0.3}]},
+  "triangle-saw": {label: "Triangle + Saw", envelope: "sustain", oscs: [{type: "triangle", mult: 1, detune: 0, gain: 0.6}, {type: "sawtooth", mult: 1, detune: 0, gain: 0.4}]},
+  "detuned-saw": {label: "Detuned Saws", envelope: "sustain", oscs: [{type: "sawtooth", mult: 1, detune: -7, gain: 0.5}, {type: "sawtooth", mult: 1, detune: 7, gain: 0.5}]},
+  "bell": {label: "Bell", envelope: "bell", decay: 3, oscs: [{type: "sine", mult: 1, detune: 0, gain: 1}, {type: "sine", mult: 2.76, detune: 0, gain: 0.4}, {type: "sine", mult: 5.4, detune: 0, gain: 0.2}]},
+  "pluck": {label: "Pluck", envelope: "pluck", decay: 1.2, oscs: [{type: "triangle", mult: 1, detune: 0, gain: 0.7}, {type: "sine", mult: 2, detune: 0, gain: 0.3}]},
+  "organ": {label: "Organ", envelope: "sustain", oscs: [{type: "sine", mult: 1, detune: 0, gain: 0.5}, {type: "sine", mult: 2, detune: 0, gain: 0.3}, {type: "sine", mult: 3, detune: 0, gain: 0.2}]}
+};
+function getVoicing(id) { return VOICINGS[id] || VOICINGS.sine; }
+function applyVoicingEnvelope(gainNode, t0, tEnd, voicing) {
+  gainNode.gain.setValueAtTime(0, t0);
+  gainNode.gain.linearRampToValueAtTime(0.7, t0 + 0.01);
+  if (voicing.envelope === "bell" || voicing.envelope === "pluck") {
+    gainNode.gain.exponentialRampToValueAtTime(0.001, t0 + (voicing.decay || 2));
+  } else {
+    gainNode.gain.setValueAtTime(0.7, tEnd);
+    gainNode.gain.linearRampToValueAtTime(0, tEnd + 0.1);
+  }
+}
+function makeVoicingOscs(ctx, freq, voicing, dest) {
+  var sum = 0; voicing.oscs.forEach(function (o) { sum += o.gain || 1; });
+  var oscs = [];
+  voicing.oscs.forEach(function (o) {
+    var osc = ctx.createOscillator(); osc.type = o.type; osc.frequency.value = freq * (o.mult || 1); osc.detune.value = o.detune || 0;
+    var og = ctx.createGain(); og.gain.value = (o.gain || 1) / sum;
+    osc.connect(og); og.connect(dest); oscs.push(osc);
+  });
+  return oscs;
+}
+function playNoteAudio(midi, keyId, freq) {
+  var ctx = getAudio(), voicing = getVoicing($("waveform").value);
+  if (freq === undefined || freq === null) freq = freqForMidi(midi);
+  var gain = ctx.createGain(), t = ctx.currentTime;
+  // For live notes, tEnd is unknown, so use a short placeholder for
+  // sustain (the release ramp in stopNoteAudio overrides it).
+  applyVoicingEnvelope(gain, t, t + 0.1, voicing);
+  gain.connect(masterGain);
+  var oscs = makeVoicingOscs(ctx, freq, voicing, gain);
+  oscs.forEach(function (o) { o.start(); });
+  state.open[keyId] = {midi: midi, oscs: oscs, gain: gain, ctx: ctx};
+}
+function stopNoteAudio(keyId) {
+  var n = state.open[keyId]; if (!n) return;
+  var t = n.ctx.currentTime;
+  try {
+    n.gain.gain.cancelScheduledValues(t);
+    n.gain.gain.setValueAtTime(n.gain.gain.value, t);
+    n.gain.gain.linearRampToValueAtTime(0, t + 0.1);
+    n.oscs.forEach(function (o) { try { o.stop(t + 0.12); } catch (e) {} });
+  } catch (e) {}
+  delete state.open[keyId];
+}
+function startNote(keyId, midi) {
+  if (state.open[keyId]) return;
+  playNoteAudio(midi, keyId);
+  if (state.recording) {
+    // midi here may be fractional (microtonal scale). Store the exact
+    // freq as ground truth and the nearest integer midi + bend, as in
+    // the Explorer, so export does not snap the pitch to 12-TET.
+    var rfreq = freqForMidi(midi), rmb = freqToMidiBend(rfreq);
+    var ev = {id: "n" + Date.now() + "-" + Math.floor(Math.random() * 10000), label: noteNameForMidi(rmb.midi),
+      freq: rfreq, midi: rmb.midi, bendCents: rmb.bendCents, velocity: 100, start: nowSeconds() - state.recStart, duration: null, voice: 0};
+    state.events.push(ev);
+    state.open[keyId].event = ev;
+  }
+}
+function stopNote(keyId) {
+  var n = state.open[keyId];
+  if (n && n.event && n.event.duration === null) {
+    n.event.duration = Math.max(0.01, nowSeconds() - state.recStart - n.event.start);
+  }
+  stopNoteAudio(keyId);
+}
+function renderKeyboard() {
+  var sc = currentScale();
+  if (!sc.steps) { $("scaleStatus").textContent = "Step pattern must add to one octave — the steps sum to the EDO, e.g. 2-2-1-2-2-2-1 adds to 12, 9-7-11-10-10 adds to 47."; return; }
+  $("scaleStatus").textContent = sc.bell + sc.octave + ", steps " + sc.steps.join("-") + ", " + sc.steps.length + " notes, " + sc.edo + "-EDO.";
+  var rowsDef = [
+    {row: 0, chars: ["z","x","c","v","b","n","m",",",".","/"]},
+    {row: 1, chars: ["a","s","d","f","g","h","j","k","l",";"]},
+    {row: 2, chars: ["q","w","e","r","t","y","u","i","o","p"]},
+    {row: 3, chars: ["1","2","3","4","5","6","7","8","9","0"]}
+  ];
+  var kb = $("keyboard"); kb.innerHTML = "";
+  // Visual order top to bottom: 1, q, a, z. Physical row index is unchanged.
+  [3, 2, 1, 0].forEach(function (ri) {
+    var def = rowsDef[ri], div = document.createElement("div"); div.className = "krow";
+    def.chars.forEach(function (ch, ki) {
+      var midi = midiForKey(def.row, ki, sc.bellMidi, sc.steps);
+      var b = document.createElement("div"); b.className = "kkey"; b.dataset.keyId = def.row + "-" + ki;
+      b.innerHTML = '<div class="ch">' + ch.toUpperCase() + '</div><div class="nm">' + noteNameForMidi(midi) + "</div>";
+      b.addEventListener("mousedown", function (e) { e.preventDefault(); b.classList.add("active"); startNote(b.dataset.keyId, midi); });
+      b.addEventListener("mouseup", function () { b.classList.remove("active"); stopNote(b.dataset.keyId); });
+      b.addEventListener("mouseleave", function () { if (b.classList.contains("active")) { b.classList.remove("active"); stopNote(b.dataset.keyId); } });
+      b.addEventListener("touchstart", function (e) { e.preventDefault(); b.classList.add("active"); startNote(b.dataset.keyId, midi); }, {passive: false});
+      b.addEventListener("touchend", function () { b.classList.remove("active"); stopNote(b.dataset.keyId); });
+      div.appendChild(b);
+    });
+    kb.appendChild(div);
+  });
+  window.__keyMap = {};
+  rowsDef.forEach(function (def) {
+    def.chars.forEach(function (ch, ki) { window.__keyMap[ch] = {row: def.row, ki: ki}; });
+  });
+}
+document.addEventListener("keydown", function (e) {
+  if (e.repeat) return;
+  var tag = (e.target && e.target.tagName) || "";
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  var map = window.__keyMap || {}; var hit = map[e.key.toLowerCase()];
+  if (!hit) return;
+  e.preventDefault();
+  var sc = currentScale(); if (!sc.steps) return;
+  var midi = midiForKey(hit.row, hit.ki, sc.bellMidi, sc.steps);
+  var keyId = hit.row + "-" + hit.ki;
+  var el = document.querySelector('[data-key-id="' + keyId + '"]');
+  if (el) el.classList.add("active");
+  startNote(keyId, midi);
+});
+document.addEventListener("keyup", function (e) {
+  var map = window.__keyMap || {}; var hit = map[e.key.toLowerCase()];
+  if (!hit) return;
+  var keyId = hit.row + "-" + hit.ki;
+  var el = document.querySelector('[data-key-id="' + keyId + '"]');
+  if (el) el.classList.remove("active");
+  stopNote(keyId);
+});
+function renderEvents() {
+  var body = $("recBody"); body.innerHTML = "";
+  var evs = state.events.slice().sort(function (a, b) { return a.start - b.start; });
+  evs.forEach(function (ev) {
+    var tr = document.createElement("tr");
+    var dur = ev.duration === null ? "…" : ev.duration.toFixed(3);
+    tr.innerHTML = '<td><input type="checkbox" ' + (state.selected[ev.id] ? "checked" : "") + '></td>' +
+      "<td>" + ev.start.toFixed(3) + "</td><td>" + ev.label + "</td><td>" + ev.midi + "</td><td>" + dur + "</td><td>" + ((ev.voice || 0) + 1) + "</td><td></td>";
+    tr.querySelector("input").addEventListener("change", function (e) {
+      if (e.target.checked) state.selected[ev.id] = true; else delete state.selected[ev.id];
+      drawPianoRoll();
+    });
+    var del = document.createElement("button"); del.textContent = "Delete";
+    del.addEventListener("click", function () {
+      state.events = state.events.filter(function (x) { return x.id !== ev.id; });
+      delete state.selected[ev.id];
+      renderEvents(); renderVoiceMutes(); drawPianoRoll();
+    });
+    tr.lastChild.appendChild(del);
+    body.appendChild(tr);
+  });
+  drawPianoRoll();
+}
+function drawPianoRoll() {
+  var c = $("pianoRoll"), ctx = c.getContext("2d");
+  ctx.clearRect(0, 0, c.width, c.height);
+  var evs = state.events.filter(function (e) { return e.duration !== null; });
+  if (!evs.length) return;
+  var maxEnd = Math.max.apply(null, evs.map(function (e) { return e.start + e.duration; }));
+  var minMidi = Math.min.apply(null, evs.map(function (e) { return e.midi; })) - 2;
+  var maxMidi = Math.max.apply(null, evs.map(function (e) { return e.midi; })) + 2;
+  var colors = ["#111", "#2563eb", "#059669", "#b45309", "#7c3aed", "#db2777", "#0891b2", "#65a30d"];
+  evs.forEach(function (ev) {
+    var x = ev.start / maxEnd * c.width, w = Math.max(2, ev.duration / maxEnd * c.width);
+    var y = c.height - ((ev.midi - minMidi) / (maxMidi - minMidi)) * c.height;
+    ctx.fillStyle = colors[(ev.voice || 0) % colors.length];
+    ctx.fillRect(x, y - 8, w, 8);
+    if (state.selected[ev.id]) { ctx.strokeStyle = "#dc2626"; ctx.lineWidth = 2; ctx.strokeRect(x, y - 8, w, 8); }
+  });
+}
+$("pianoRoll").addEventListener("click", function (e) {
+  var rect = e.target.getBoundingClientRect();
+  var x = (e.clientX - rect.left) / rect.width;
+  var evs = state.events.filter(function (ev) { return ev.duration !== null; });
+  if (!evs.length) return;
+  var maxEnd = Math.max.apply(null, evs.map(function (ev) { return ev.start + ev.duration; }));
+  var t = x * maxEnd;
+  var best = null, bestDist = 1e9;
+  evs.forEach(function (ev) {
+    var d = Math.abs((ev.start + ev.duration / 2) - t);
+    if (d < bestDist) { bestDist = d; best = ev; }
+  });
+  if (best) {
+    if (state.selected[best.id]) delete state.selected[best.id]; else state.selected[best.id] = true;
+    renderEvents();
+  }
+});
+function stopPlayback() {
+  state.playingTimers.forEach(function (t) { clearTimeout(t); });
+  state.playingTimers = [];
+  Object.keys(state.open).forEach(function (k) { stopNoteAudio(k); });
+}
+function playEvents(list, label) {
+  stopPlayback(); getAudio();
+  if (!list.length) { $("recStatus").textContent = "Nothing to play."; return; }
+  var t0 = Math.min.apply(null, list.map(function (e) { return e.start; }));
+  $("recStatus").textContent = "Playing " + label + " (" + list.length + " note(s)).";
+  list.forEach(function (ev) {
+    if (state.muted[ev.voice || 0]) return;
+    var delay = Math.max(0, (ev.start - t0) * 1000);
+    var dur = Math.max(0.05, (ev.duration || 0.25) * 1000);
+    state.playingTimers.push(setTimeout(function () {
+      var keyId = "play-" + ev.id;
+      playNoteAudio(ev.midi, keyId, ev.freq || freqForMidi(ev.midi));
+      state.playingTimers.push(setTimeout(function () { stopNoteAudio(keyId); }, dur));
+    }, delay));
+  });
+}
+function startClick() {
+  stopClick();
+  if (!$("clickOn").checked) return;
+  var tempo = parseInt($("tempo").value, 10) || 120;
+  state.clickTimer = setInterval(function () {
+    var ctx = getAudio();
+    var o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = "square"; o.frequency.value = 1000;
+    g.gain.value = ($("clickVol").value / 100) * 0.3;
+    o.connect(g); g.connect(masterGain); o.start(); o.stop(ctx.currentTime + 0.05);
+  }, 60000 / tempo);
+}
+function stopClick() { if (state.clickTimer) { clearInterval(state.clickTimer); state.clickTimer = null; } }
+$("recRecord").addEventListener("click", function () {
+  if (state.recording) return;
+  getAudio(); stopPlayback();
+  state.events = state.events.filter(function (e) { return e.duration !== null; });
+  state.recording = true; state.recStart = nowSeconds();
+  $("recRecord").disabled = true; $("recStop").disabled = false;
+  $("recStatus").textContent = "Recording… play the keyboard. The list is not updated while recording, to avoid lag.";
+  startClick();
+});
+$("recStop").addEventListener("click", function () {
+  if (!state.recording) return;
+  state.recording = false; stopClick();
+  Object.keys(state.open).forEach(function (k) { stopNote(k); });
+  state.events = state.events.filter(function (e) { return e.duration !== null && e.duration > 0; });
+  $("recRecord").disabled = false; $("recStop").disabled = true;
+  $("recStatus").textContent = "Stopped. " + state.events.length + " event(s).";
+  renderEvents(); renderVoiceMutes();
+});
+$("recPlay").addEventListener("click", function () { playEvents(state.events.filter(function (e) { return e.duration !== null; }), "whole phrase"); });
+$("recPlaySel").addEventListener("click", function () {
+  var list = state.events.filter(function (e) { return state.selected[e.id] && e.duration !== null; });
+  playEvents(list, "selected notes");
+});
+$("recStopPlay").addEventListener("click", function () {
+  stopPlayback();
+  $("recStatus").textContent = "Playback stopped.";
+});
+$("recClear").addEventListener("click", function () {
+  stopPlayback(); state.events = []; state.selected = {}; state.muted = {}; state.undoSnapshot = null;
+  $("recStatus").textContent = "Cleared.";
+  renderEvents(); renderVoiceMutes();
+});
+function renderVoiceMutes() {
+  var box = $("voiceMutes"); box.innerHTML = "";
+  var maxVoice = 0;
+  state.events.forEach(function (e) { if ((e.voice || 0) > maxVoice) maxVoice = e.voice || 0; });
+  if (maxVoice === 0) { box.textContent = "Voices: 1 (melody only). Harmonize to add voices 2 to 4."; return; }
+  box.textContent = "Mute a voice to hear the others: ";
+  for (var v = 0; v <= maxVoice; v++) {
+    var label = document.createElement("label");
+    var cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = !state.muted[v];
+    (function (vv, c) {
+      c.addEventListener("change", function () { if (c.checked) delete state.muted[vv]; else state.muted[vv] = true; });
+    })(v, cb);
+    label.appendChild(cb); label.appendChild(document.createTextNode(" Voice " + (v + 1) + (v === 0 ? " (melody)" : "")));
+    box.appendChild(label);
+  }
+}
+function updateChordControls() {
+  var isChord = $("harmMode").value === "chord";
+  $("chordShapeLabel").style.display = isChord ? "" : "none";
+  $("v7Label").style.display = isChord ? "" : "none";
+}
+$("harmMode").addEventListener("change", updateChordControls);
+function doHarmonize(selectedOnly) {
+  var sc = currentScale(); if (!sc.steps) { $("harmStatus").textContent = "Fix the step pattern first: the steps must add to one octave (the EDO) — e.g. 9-7-11-10-10 adds to 47."; return; }
+  var melody = state.events.filter(function (e) { return (e.voice || 0) === 0 && e.duration !== null; });
+  if (selectedOnly) melody = melody.filter(function (e) { return state.selected[e.id]; });
+  if (!melody.length) { $("harmStatus").textContent = selectedOnly ? "Select melody notes first, then Harmonize selected only." : "Record a melody first."; return; }
+  state.undoSnapshot = JSON.parse(JSON.stringify(state.events));
+  if (selectedOnly) {
+    var ids = {}; melody.forEach(function (e) { ids[e.id] = true; });
+    state.events = state.events.filter(function (e) { return !(e.voice > 0 && ids[e.sourceId]); });
+  } else {
+    state.events = state.events.filter(function (e) { return (e.voice || 0) === 0; });
+  }
+  var harm = harmonizeEvents(melody, {steps: sc.steps, bellMidi: sc.bellMidi,
+    totalVoices: parseInt($("harmVoices").value, 10), direction: $("harmDir").value, mode: $("harmMode").value,
+    shape: $("chordShape").value, v7Minor: $("v7Minor").checked, minDuration: parseFloat($("harmMinDur").value) || 0, fillVoices: $("fillVoices").checked});
+  state.events = state.events.concat(harm);
+  var actualVoices = 1;
+  state.events.forEach(function (e) { if ((e.voice || 0) + 1 > actualVoices) actualVoices = (e.voice || 0) + 1; });
+  $("harmStatus").textContent = "Harmonized " + melody.length + " melody note(s) into " + harm.length + " harmony note(s) with mode " + $("harmMode").value + ($("harmMode").value === "chord" ? " (" + $("chordShape").value + ")" : "") + ", " + actualVoices + " voice(s) total (requested " + $("harmVoices").value + ", fill " + ($("fillVoices").checked ? "on" : "off") + "). Use Undo harmonize to go back, or mute a voice above to check it.";
+  renderEvents(); renderVoiceMutes();
+}
+$("harmWhole").addEventListener("click", function () { doHarmonize(false); });
+$("harmSel").addEventListener("click", function () { doHarmonize(true); });
+$("harmUndo").addEventListener("click", function () {
+  if (!state.undoSnapshot) { $("harmStatus").textContent = "Nothing to undo."; return; }
+  state.events = state.undoSnapshot; state.undoSnapshot = null;
+  $("harmStatus").textContent = "Harmony undone.";
+  renderEvents(); renderVoiceMutes();
+});
+$("harmOriginal").addEventListener("click", function () {
+  state.events.forEach(function (e) { if ((e.voice || 0) > 0) state.muted[e.voice] = true; });
+  renderVoiceMutes(); $("harmStatus").textContent = "Original only: harmony voices muted. Use All voices to hear them again.";
+});
+$("harmAll").addEventListener("click", function () {
+  state.muted = {}; renderVoiceMutes(); $("harmStatus").textContent = "All voices unmuted.";
+});
+function downloadBlob(blob, filename, message) {
+  var a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  if (message) $("expStatus").textContent = message;
+}
+function currentTempo() { return parseInt($("tempo").value, 10) || 120; }
+$("expJson").addEventListener("click", function () {
+  var sc = currentScale();
+  // Scale in the Explorer's shape, so an Explorer (or Voice Lab)
+  // file and this file round-trip: steps, edo, bell note/pc/octave.
+  // Events keep freq as ground truth, with midi as the nearest
+  // 12-TET note and bendCents, as in the Explorer's JSON.
+  var data = {format: "merged-composer-recording", version: 1, tempo: currentTempo(),
+    scale: {bell: sc.bell, bellNote: sc.bell, bellPc: sc.bellPc, octave: sc.octave, steps: sc.steps, edo: sc.edo},
+    events: state.events.map(function (e) {
+      return {id: e.id, label: e.label, freq: e.freq, centsFromTonic: e.centsFromTonic,
+        midi: e.midi, bendCents: e.bendCents || 0, velocity: e.velocity || 100,
+        start: e.start, duration: e.duration, voice: e.voice || 0, sourceId: e.sourceId};
+    })};
+  downloadBlob(new Blob([JSON.stringify(data, null, 2)], {type: "application/json"}), "composer-recording.json",
+    "Downloaded JSON (" + state.events.length + " event(s)).");
+});
+$("expMidi").addEventListener("click", function () {
+  downloadBlob(new Blob([midiFileBytes(state.events, currentTempo())], {type: "audio/midi"}), "composer-recording.mid",
+    "Downloaded MIDI, format 1, voice tracks (" + state.events.length + " event(s)).");
+});
+$("expXml").addEventListener("click", function () {
+  downloadBlob(new Blob([musicXmlString(state.events)], {type: "application/xml"}), "composer-recording.musicxml",
+    "Downloaded MusicXML, voice parts, 100/4, divisions 24 (" + state.events.length + " event(s)).");
+});
+$("expSepMidi").addEventListener("click", function () {
+  var voices = {};
+  state.events.forEach(function (e) { var v = e.voice || 0; if (!voices[v]) voices[v] = []; voices[v].push(e); });
+  var keys = Object.keys(voices).sort(function (a, b) { return a - b; });
+  keys.forEach(function (k, i) {
+    setTimeout(function () {
+      downloadBlob(new Blob([midiFileBytes(voices[k], currentTempo())], {type: "audio/midi"}), "composer-voice-" + (parseInt(k, 10) + 1) + ".mid", null);
+    }, i * 400);
+  });
+  $("expStatus").textContent = "Downloading separate MIDI per voice (" + keys.length + " file(s)). Your browser may ask about multiple downloads.";
+});
+function wavEncode(samples, sr) {
+  var len = samples.length, buf = new ArrayBuffer(44 + len * 2), view = new DataView(buf);
+  function str(off, s) { for (var i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); }
+  str(0, "RIFF"); view.setUint32(4, 36 + len * 2, true); str(8, "WAVE"); str(12, "fmt "); view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, sr, true); view.setUint32(28, sr * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true); str(36, "data"); view.setUint32(40, len * 2, true);
+  for (var i = 0; i < len; i++) { var s = Math.max(-1, Math.min(1, samples[i])); view.setInt16(44 + i * 2, s < 0 ? s * 32768 : s * 32767, true); }
+  return new Uint8Array(buf);
+}
+$("expWav").addEventListener("click", function () {
+  var evs = state.events.filter(function (e) { return e.duration !== null; });
+  var lastEnd = 0; evs.forEach(function (e) { if (e.start + e.duration > lastEnd) lastEnd = e.start + e.duration; });
+  var total = lastEnd + 0.2;
+  if (total > 600) { $("expStatus").textContent = "Recording is longer than 600 s; WAV is capped at 600 s. Use JSON / MIDI for longer recordings."; return; }
+  if (typeof OfflineAudioContext === "undefined" && typeof webkitOfflineAudioContext === "undefined") {
+    $("expStatus").textContent = "OfflineAudioContext is not available in this browser, so WAV cannot be rendered here."; return;
+  }
+  $("expStatus").textContent = "Rendering WAV…";
+  var voicing = getVoicing($("waveform").value);
+  if (voicing.envelope === "bell" || voicing.envelope === "pluck") total += voicing.decay || 0;
+  var sr = 44100, OC = OfflineAudioContext || webkitOfflineAudioContext;
+  var ctx = new OC(1, Math.max(1, Math.floor(sr * total)), sr);
+  var master = ctx.createGain(); master.gain.value = ($("volume").value / 100) * 0.5; master.connect(ctx.destination);
+  evs.forEach(function (e) {
+    var t0 = e.start, tEnd = e.start + e.duration, freq = e.freq || freqForMidi(e.midi);
+    var g = ctx.createGain(); applyVoicingEnvelope(g, t0, tEnd, voicing); g.connect(master);
+    var stopAt = (voicing.envelope === "bell" || voicing.envelope === "pluck") ? Math.max(tEnd + 0.12, t0 + (voicing.decay || 2)) : tEnd + 0.12;
+    var oscs = makeVoicingOscs(ctx, freq, voicing, g);
+    oscs.forEach(function (o) { o.start(t0); o.stop(stopAt); });
+  });
+  ctx.startRendering().then(function (buf) {
+    var data = buf.getChannelData(0), peak = 0;
+    for (var i = 0; i < data.length; i++) { var a = Math.abs(data[i]); if (a > peak) peak = a; }
+    var out = data;
+    if (peak > 0.95) { out = new Float32Array(data.length); for (var j = 0; j < data.length; j++) out[j] = data[j] * (0.95 / peak); }
+    downloadBlob(new Blob([wavEncode(out, sr)], {type: "audio/wav"}), "composer-recording.wav",
+      "Downloaded WAV (" + total.toFixed(1) + " s, 44100 Hz mono).");
+  }).catch(function () { $("expStatus").textContent = "WAV render failed in this browser."; });
+});
+function setEventsFromList(list, source) {
+  // freq is ground truth, as in the Explorer: keep the file's exact
+  // freq (and bendCents) when it has one, instead of snapping the
+  // pitch back to the nearest 12-TET note. midi stays the nearest
+  // integer note, for MIDI / MusicXML export. Also accept .end in
+  // place of .duration.
+  state.events = list.filter(function (e) { return e.midi !== undefined && e.start !== undefined && (e.duration || (e.end !== undefined && e.end > e.start)); })
+    .map(function (e, i) {
+      var dur = e.duration !== undefined && e.duration !== null ? e.duration : (e.end - e.start);
+      var freq = (e.freq !== undefined && e.freq !== null) ? e.freq : freqForMidi(e.midi);
+      return {id: e.id || ("load-" + i), label: e.label || noteNameForMidi(e.midi), freq: freq,
+        centsFromTonic: e.centsFromTonic, midi: e.midi, bendCents: e.bendCents || 0,
+        velocity: e.velocity || 100, start: e.start, duration: dur, voice: e.voice || 0, sourceId: e.sourceId || undefined};
+    });
+  state.selected = {}; state.muted = {};
+  $("expStatus").textContent = "Loaded " + state.events.length + " event(s) from " + source + ".";
+  renderEvents(); renderVoiceMutes();
+}
+$("loadJson").addEventListener("change", function (e) {
+  var f = e.target.files[0]; if (!f) return;
+  var r = new FileReader();
+  r.onload = function () {
+    try {
+      var data = JSON.parse(r.result), list = null;
+      if (Array.isArray(data)) list = data;
+      else if (data.events) list = data.events;
+      else if (data.timeline) list = data.timeline.map(function (n) { return {midi: n.midi, start: n.startMs / 1000, duration: (n.endMs - n.startMs) / 1000, voice: 0}; });
+      else if (data.notes) list = data.notes;
+      if (!list) throw new Error("No events found");
+      if (data.scale && data.scale.steps) {
+        $("stepPattern").value = data.scale.steps.join("-");
+        // Explorer scale snapshot: bellPc (0 = C) or bellNote, plus
+        // bellOctave. The merged-composer shape uses bell + octave.
+        var bellName = data.scale.bellNote || data.scale.bell ||
+          (data.scale.bellPc !== undefined && data.scale.bellPc !== null ? NOTE_NAMES[data.scale.bellPc] : null);
+        if (bellName) $("bellNote").value = bellName;
+        if (data.scale.bellOctave !== undefined && data.scale.bellOctave !== null) $("bellOctave").value = data.scale.bellOctave;
+        else if (data.scale.octave !== undefined && data.scale.octave !== null) $("bellOctave").value = data.scale.octave;
+        renderKeyboard(); // scaleStatus now shows bell, steps and EDO.
+      }
+      setEventsFromList(list, "JSON");
+    } catch (err) { $("expStatus").textContent = "JSON load failed: " + err.message; }
+  };
+  r.readAsText(f); e.target.value = "";
+});
+$("loadXml").addEventListener("change", function (e) {
+  var f = e.target.files[0]; if (!f) return;
+  var r = new FileReader();
+  r.onload = function () {
+    try {
+      var doc = new DOMParser().parseFromString(r.result, "application/xml");
+      if (doc.querySelector("parsererror")) throw new Error("XML parse failed");
+      // Explorer MusicXML is divisions 24 at a fixed 48 divisions
+      // per second (120 BPM container, no tempo in the file), so
+      // convert with 120, not with the tempo box — the old code used
+      // currentTempo(), which stretched or shrank every loaded note
+      // whenever the box was not 120. <backup/> rewinds the position
+      // (multi-voice parts); tied segments of one note are merged
+      // into a single event instead of two short notes.
+      var list = [], openTies = {};
+      var parts = doc.querySelectorAll("part");
+      parts.forEach(function (part, pi) {
+        var divisions = 24, pos = 0, lastStart = 0;
+        part.querySelectorAll("measure").forEach(function (measure) {
+          var attr = measure.querySelector("attributes divisions");
+          if (attr) divisions = parseInt(attr.textContent, 10) || 24;
+          measure.querySelectorAll(":scope > note, :scope > forward, :scope > backup").forEach(function (el) {
+            var dur = parseInt((el.querySelector("duration") || {}).textContent || "0", 10) || 0;
+            if (el.tagName === "forward") { pos += dur; return; }
+            if (el.tagName === "backup") { pos -= dur; if (pos < 0) pos = 0; return; }
+            var isChord = !!el.querySelector("chord");
+            var startDiv = isChord ? lastStart : pos;
+            var pitch = el.querySelector("pitch");
+            if (pitch) {
+              var step = pitch.querySelector("step").textContent;
+              var alter = parseInt((pitch.querySelector("alter") || {}).textContent || "0", 10) || 0;
+              var octave = parseInt(pitch.querySelector("octave").textContent, 10);
+              var pc = NOTE_NAMES.indexOf(step) + alter;
+              while (pc >= 12) { pc -= 12; octave += 1; }
+              while (pc < 0) { pc += 12; octave -= 1; }
+              var midi = (octave + 1) * 12 + pc;
+              var startSec = startDiv / divisions * 60 / 120, durSec = dur / divisions * 60 / 120;
+              var tied = el.querySelectorAll("tied");
+              var tieStart = false, tieStop = false;
+              tied.forEach(function (td) { if (td.getAttribute("type") === "start") tieStart = true; if (td.getAttribute("type") === "stop") tieStop = true; });
+              var tieKey = pi + ":" + midi;
+              if (tieStop && openTies[tieKey]) {
+                // Continuation of a tied note: extend it, do not add a new event.
+                openTies[tieKey].duration += durSec;
+                if (!tieStart) delete openTies[tieKey];
+              } else {
+                var ev = {id: "xml-" + pi + "-" + list.length, midi: midi, start: startSec, duration: durSec, voice: pi};
+                list.push(ev);
+                if (tieStart) openTies[tieKey] = ev;
+              }
+              lastStart = startDiv;
+            }
+            if (!isChord) pos += dur;
+          });
+        });
+      });
+      setEventsFromList(list, "MusicXML");
+    } catch (err) { $("expStatus").textContent = "MusicXML load failed: " + err.message; }
+  };
+  r.readAsText(f); e.target.value = "";
+});
+// ---------- Init ----------
+(function init() {
+  var bellSel = $("bellNote");
+  NOTE_NAMES.forEach(function (n) { var o = document.createElement("option"); o.value = n; o.textContent = n; if (n === "A") o.selected = true; bellSel.appendChild(o); });
+  var presetSel = $("scalePreset");
+  SCALE_PRESETS.forEach(function (p, i) { var o = document.createElement("option"); o.value = i; o.textContent = p.name; presetSel.appendChild(o); });
+  var custom = document.createElement("option"); custom.value = "custom"; custom.textContent = "Custom"; presetSel.appendChild(custom);
+  presetSel.addEventListener("change", function () {
+    if (presetSel.value !== "custom") $("stepPattern").value = SCALE_PRESETS[parseInt(presetSel.value, 10)].steps.join("-");
+    renderKeyboard();
+  });
+  $("stepPattern").addEventListener("change", function () { presetSel.value = "custom"; renderKeyboard(); });
+  $("patternLoad").addEventListener("click", function () {
+    var box = $("patternBox"), text = box.value;
+    var cursor = box.selectionStart || 0;
+    var lineIndex = text.slice(0, cursor).split("\n").length - 1;
+    var lines = text.split("\n").filter(function (l) { return l.trim() !== ""; });
+    var line = lines[Math.min(lineIndex, lines.length - 1)] || "";
+    var pattern = line.trim().split(/\s+/)[0] || "";
+    var steps = parseStepPattern(pattern);
+    if (!steps) { $("scaleStatus").textContent = "That line does not start with a step pattern that adds to one octave (the EDO), for example 2-2-1-2-2-2-1 (12) or 9-7-11-10-10 (47)."; return; }
+    $("stepPattern").value = steps.join("-");
+    renderKeyboard();
+  });
+  $("patternSave").addEventListener("click", function () {
+    var steps = parseStepPattern($("stepPattern").value);
+    if (!steps) { $("scaleStatus").textContent = "Current step pattern does not add to one octave, so it was not saved."; return; }
+    var box = $("patternBox");
+    if (box.value && box.value.slice(-1) !== "\n") box.value += "\n";
+    box.value += steps.join("-") + "\n";
+    $("scaleStatus").textContent = "Saved " + steps.join("-") + " to the step patterns box.";
+  });
+  $("bellNote").addEventListener("change", renderKeyboard);
+  $("bellOctave").addEventListener("change", renderKeyboard);
+  $("volume").addEventListener("input", function () { if (masterGain) masterGain.gain.value = $("volume").value / 100; });
+  $("tempo").addEventListener("change", function () { stopClick(); if (state.recording) startClick(); });
+  renderKeyboard(); renderEvents(); renderVoiceMutes();
+  if (typeof updateChordControls === "function") updateChordControls();
+})();
+</script>
+</body>
+</html>
